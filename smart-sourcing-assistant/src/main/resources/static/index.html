@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Sourcing Assistant</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  body{font-family:system-ui,Arial,sans-serif;margin:0;background:#f4f5f7;color:#222}
+  header{background:#2f3e46;color:#fff;padding:16px 24px}
+  header h1{margin:0;font-size:20px}
+  main{max-width:1100px;margin:20px auto;padding:0 16px;display:grid;gap:16px;grid-template-columns:1fr 1fr}
+  .card{background:#fff;border-radius:10px;padding:16px;box-shadow:0 1px 3px rgba(0,0,0,.1)}
+  .wide{grid-column:1/-1}
+  h2{margin:0 0 10px;font-size:16px}
+  label{margin-right:12px;font-size:14px}
+  input[type=number]{padding:4px 6px;width:70px}
+  select{padding:4px 6px}
+  button{padding:6px 12px;border:0;border-radius:6px;background:#2f3e46;color:#fff;cursor:pointer}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  th,td{text-align:left;padding:6px;border-bottom:1px solid #eee}
+  .tag{padding:2px 8px;border-radius:10px;font-size:12px}
+  .FALLING{background:#d8f3dc}.RISING{background:#ffd6d6}.STABLE,.NOT_ENOUGH_DATA{background:#eee}
+  li{margin:6px 0;font-size:14px}
+  @media(max-width:800px){main{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><h1>Smart Sourcing Assistant: supplier scoring &amp; price alerts</h1></header>
+<main>
+  <div class="card wide">
+    <label>Product <select id="product" onchange="refresh()"></select></label>
+    <label>Price weight <input type="number" id="wp" value="0.5" step="0.1" min="0"></label>
+    <label>Delivery weight <input type="number" id="wd" value="0.3" step="0.1" min="0"></label>
+    <label>Quality weight <input type="number" id="wq" value="0.2" step="0.1" min="0"></label>
+    <button onclick="refresh()">Re-rank (what-if)</button>
+  </div>
+  <div class="card"><h2>Price history by supplier</h2><canvas id="line"></canvas></div>
+  <div class="card"><h2>Supplier score (0 to 100)</h2><canvas id="bar"></canvas></div>
+  <div class="card wide"><h2>Top suppliers &amp; why</h2><ol id="reco"></ol></div>
+  <div class="card"><h2>Price trend (3-quote moving average)</h2>
+    <table><thead><tr><th>Supplier</th><th>Latest</th><th>MA</th><th>Trend</th><th>Advice</th></tr></thead><tbody id="trend"></tbody></table>
+  </div>
+  <div class="card"><h2>Alerts <button onclick="runAlerts()" style="float:right">Run checks</button></h2><ul id="alerts"></ul></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let lineChart, barChart;
+const api = async (u, o) => (await fetch(u, o)).json();
+
+async function init() {
+  const products = await api('/api/products');
+  $('product').innerHTML = products.map(p => `<option value="${p.id}">${p.name}</option>`).join('');
+  await refresh();
+  loadAlerts();
+}
+
+async function refresh() {
+  const id = $('product').value;
+
+  const history = await api(`/api/products/${id}/price-history`);
+  const dates = [...new Set(Object.values(history).flat().map(p => p.date))].sort();
+  const datasets = Object.entries(history).map(([name, pts]) => ({
+    label: name, spanGaps: true, tension: 0.2,
+    data: dates.map(d => { const f = pts.find(p => p.date === d); return f ? f.price : null; })
+  }));
+  if (lineChart) lineChart.destroy();
+  lineChart = new Chart($('line'), { type: 'line', data: { labels: dates, datasets } });
+
+  const q = `price=${$('wp').value}&delivery=${$('wd').value}&quality=${$('wq').value}&top=10`;
+  const ranked = await api(`/api/products/${id}/recommendations?${q}`);
+  if (barChart) barChart.destroy();
+  barChart = new Chart($('bar'), {
+    type: 'bar',
+    data: { labels: ranked.map(r => r.supplierName),
+            datasets: [{ label: 'Score', data: ranked.map(r => r.finalScore) }] },
+    options: { scales: { y: { min: 0, max: 100 } } }
+  });
+  $('reco').innerHTML = ranked.slice(0, 3)
+    .map(r => `<li><b>${r.supplierName}</b>: ${r.explanation}</li>`).join('');
+
+  const trends = await api(`/api/products/${id}/trend`);
+  $('trend').innerHTML = trends.map(t =>
+    `<tr><td>${t.supplierName}</td><td>${t.latestPrice}</td><td>${t.movingAverage}</td>
+     <td><span class="tag ${t.trend}">${t.trend}</span></td><td>${t.advice}</td></tr>`).join('');
+}
+
+async function loadAlerts() {
+  const alerts = await api('/api/alerts');
+  $('alerts').innerHTML = alerts.length
+    ? alerts.map(a => `<li><b>${a.type}</b>: ${a.message}</li>`).join('')
+    : '<li>No alerts</li>';
+}
+
+async function runAlerts() {
+  await api('/api/alerts/run', { method: 'POST' });
+  loadAlerts();
+}
+
+init();
+</script>
+</body>
+</html>
